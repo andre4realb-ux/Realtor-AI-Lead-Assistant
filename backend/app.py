@@ -32,10 +32,8 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
 GEMINI_MODELS = [
-    "gemini-3.6-flash",
-    "gemini-3.7-flash",
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite"
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash"
 ]
 
 GROQ_MODEL = "openai/gpt-oss-120b"
@@ -142,7 +140,7 @@ def get_ai_reply(payload):
                         "Content-Type": "application/json"
                     },
                     json=payload,
-                    timeout=15
+                    timeout=8
                 )
 
                 if response.status_code == 200:
@@ -191,7 +189,7 @@ def get_ai_reply(payload):
                     "temperature": 0.7,
                     "max_tokens": 500
                 },
-                timeout=20
+                timeout=8
             )
 
             response.raise_for_status()
