@@ -29,6 +29,7 @@ def frontend_files(filename):
     return jsonify({"error": "Not found"}), 404
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
 GEMINI_MODELS = [
     "gemini-3.6-flash",
@@ -36,6 +37,8 @@ GEMINI_MODELS = [
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite"
 ]
+
+GROQ_MODEL = "openai/gpt-oss-120b"
 
 SYSTEM_PROMPT = """
 You are an AI lead assistant for a professional real estate business.
@@ -122,6 +125,88 @@ def home():
         "service": "Realtor AI Lead Assistant"
     })
 
+def get_ai_reply(payload):
+    # Try Gemini first
+    if GEMINI_API_KEY:
+        for model in GEMINI_MODELS:
+            try:
+                url = (
+                    "https://generativelanguage.googleapis.com/"
+                    f"v1beta/models/{model}:generateContent"
+                )
+
+                response = requests.post(
+                    url,
+                    headers={
+                        "x-goog-api-key": GEMINI_API_KEY.strip(),
+                        "Content-Type": "application/json"
+                    },
+                    json=payload,
+                    timeout=15
+                )
+
+                if response.status_code == 200:
+                    candidates = response.json().get("candidates", [])
+                    if candidates:
+                        parts = candidates[0].get("content", {}).get("parts", [])
+
+                        for part in parts:
+                                print(f"AI provider: Gemini ({model})")
+                                return part["text"].strip()
+
+                print(f"Geminifor part in parts: {model} unavailable: {response.status_code}")
+
+            except requests.RequestException as error:
+                print(f"Gemini {model} request failed: {error}")
+
+    # Switch to Groq if Gemini fails
+    if GROQ_API_KEY:
+        try:
+            messages = [
+                {"role": "system", "content": SYSTEM_PROMPT}
+            ]
+
+            for item in payload.get("contents", []):
+                role = item.get("role")
+                content = " ".join(
+                    part.get("text", "")
+                    for part in item.get("parts", [])
+                )
+
+                if role in ("user", "model") and content:
+                    messages.append({
+                        "role": "user" if role == "user" else "assistant",
+                        "content": content
+                    })
+
+            response = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {GROQ_API_KEY.strip()}",
+                    "Content-Type": "application/json"
+                },
+                json={
+                    "model": GROQ_MODEL,
+                    "messages": messages,
+                    "temperature": 0.7,
+                    "max_tokens": 500
+                },
+                timeout=20
+            )
+
+            response.raise_for_status()
+
+            reply = response.json()["choices"][0]["message"]["content"]
+
+            if reply and reply.strip():
+                print("AI provider: Groq")
+                return reply.strip()
+
+        except (requests.RequestException, KeyError, IndexError, TypeError) as error:
+            print(f"Groq request failed: {error}")
+
+    raise RuntimeError("Both AI providers failed.")
+
 
 @app.post("/chat")
 def chat():
@@ -132,9 +217,8 @@ def chat():
     if not message:
         return jsonify({"error": "Message is required."}), 400
 
-    if not GEMINI_API_KEY:
-        return jsonify({"error": "GEMINI_API_KEY is not configured."}), 500
-
+    if not GEMINI_API_KEY and not GROQ_API_KEY:
+           return jsonify({"error": "No AI provider is configured."}), 500
     contents = []
 
     for item in history:
@@ -173,64 +257,34 @@ def chat():
     }
 
     try:
-        for model in GEMINI_MODELS:
+            reply_text = get_ai_reply(payload)
 
-            gemini_url = (
-                f"https://generativelanguage.googleapis.com/"
-                f"v1beta/models/{model}:generateContent"
-            )
+            if not reply_text:
+             return jsonify({
+                "error": "AI returned no response."
+            }), 502
 
-            response = requests.post(
-                gemini_url,
-                headers={
-                    "x-goog-api-key": GEMINI_API_KEY.strip(),
-                    "Content-Type": "application/json"
-                },
-                json=payload,
-                timeout=30
-            )
-
-            result = response.json()
-
-            if response.status_code != 200:
-                print(f"Gemini {model} error:", result)
-                continue
-
-            candidates = result.get("candidates", [])
-
-            if not candidates:
-                continue
-
-            parts = candidates[0].get("content", {}).get("parts", [])
-
-            for part in parts:
-
-                reply_text = part.get("text", "").strip()
-
-                if not reply_text:
-                    continue
-
-                # Build the full conversation for lead detection.
-                full_conversation = history + [
+         # Build the full conversation for lead detection.
+            full_conversation = history + [
                     {"role": "user", "text": message},
                     {"role": "assistant", "text": reply_text}
                 ]
 
-                conversation_text = " ".join(
+            conversation_text = " ".join(
                     item.get("text", "")
                     for item in full_conversation
                     if item.get("text")
                 )
 
-                lower_text = conversation_text.lower()
+            lower_text = conversation_text.lower()
 
                 # Look for a phone number or email.
-                contact_match = re.search(
+            contact_match = re.search(
                     r'[\w\.-]+@[\w\.-]+\.\w+|\b(?:\+?234|0)\d{10}\b',
                     conversation_text
                 )
 
-                if contact_match:
+            if contact_match:
 
                     leads_file = BASE_DIR.parent / "data" / "leads.json"
                     leads_file.parent.mkdir(
@@ -462,7 +516,7 @@ def chat():
                             lead
                         )
 
-                return jsonify({
+            return jsonify({
                     "reply": reply_text
                 })
 
@@ -470,9 +524,6 @@ def chat():
                 "error": "AI returned no response."
             }), 502
 
-        return jsonify({
-            "error": "AI service is temporarily unavailable."
-        }), 503
 
     except Exception as e:
         print("Server error:", e)
